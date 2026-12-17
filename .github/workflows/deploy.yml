@@ -4,13 +4,22 @@ on:
     branches:
       - master
 
+permissions:
+  contents: read
+
 jobs:
+  # Runs dependency code (npm install / jest). Holds no publish token; it packs
+  # the package and hands the tarball to the publish job.
   install-and-test:
     runs-on: ubuntu-latest
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e # v2
+        with:
+          persist-credentials: false
       - name: Use Node.js
-        uses: actions/setup-node@v1
+        uses: actions/setup-node@f1f314fca9dfce2769ece7d933488f076716723e # v1
         with:
           node-version: '12.12.0'
           registry-url: https://registry.npmjs.org/
@@ -20,8 +29,40 @@ jobs:
       - name: Test with jest
         run: |
           npm run test
-      - name: Publish
+      # the package has no lifecycle scripts, so `npm publish <tarball>` ships
+      # exactly what `npm publish` of the directory shipped
+      - name: Pack
+        id: pack
         run: |
-          npm publish
+          TARBALL=$(npm pack | tail -n 1)
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+      - name: Upload package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package
+          path: ${{ steps.pack.outputs.tarball }}
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job that sees the npm token. It runs no install / build / test.
+  publish:
+    needs: install-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+      - name: Use Node.js
+        uses: actions/setup-node@f1f314fca9dfce2769ece7d933488f076716723e # v1
+        with:
+          node-version: '12.12.0'
+          registry-url: https://registry.npmjs.org/
+      - name: Publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ needs.install-and-test.outputs.tarball }}
+        run: |
+          npm publish "${RUNNER_TEMP}/package/${TARBALL}"
