@@ -9,4 +9,11 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-    target-branch: "dev"
+    # `dev` is behind `master` here and the publish workflow lives on `master`
+    target-branch: "master"
+    groups:
+      # upload-artifact and download-artifact must stay on compatible versions
+      artifact-actions:
+        patterns:
+          - "actions/upload-artifact"
+          - "actions/download-artifact"
