@@ -6,29 +6,88 @@ on:
       - master
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
-  publish:              
+  # Runs dependency code (npm ci / jest). Holds no OIDC token (`id-token`) and
+  # cannot publish; it packs the package and hands the tarball to the publish job.
+  install-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24'                
-          registry-url: 'https://registry.npmjs.org/'
+          node-version: '24'
 
-      - name: Upgrade npm to latest (required for Trusted Publishing)
-        run: npm install -g npm@latest
+      # Pack and upload before any dependency code runs (`npm ci` below), so that code
+      # cannot change what gets published. The package has no build step and no lifecycle
+      # scripts (only `test`), so `npm publish <tarball>` ships exactly what
+      # `npm publish` of the directory shipped.
+      - name: Pack
+        id: pack
+        run: |
+          TARBALL=$(npm pack | tail -n 1)
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: ${{ steps.pack.outputs.tarball }}
+          retention-days: 1
+          if-no-files-found: error
+          # allow re-running the build job within the same run
+          overwrite: true
 
       - name: Install dependencies
-        run: npm ci                            
+        run: npm ci
 
       - name: Test with jest
         run: npm test
 
+  # The only job with `id-token: write` (npm Trusted Publishing + provenance). It
+  # installs and tests nothing; it publishes the tarball built above.
+  publish:
+    needs: install-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org/'
+
+      # Trusted Publishing needs npm 11.5.1 or later. Node 24 ships npm 11, so no
+      # `npm install -g npm@latest` (it would run downloaded code in this job);
+      # fail clearly if the runner's npm is too old.
+      - name: Check npm supports Trusted Publishing
+        run: |
+          v=$(npm --version)
+          echo "npm ${v}"
+          if [ "$(printf '%s\n' 11.5.1 "${v}" | sort -V | head -n1)" != "11.5.1" ]; then
+            echo "npm ${v} is older than 11.5.1 (required for Trusted Publishing)" >&2
+            exit 1
+          fi
+
+      - name: Download package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+
       - name: Publish
-        run: npm publish --access public --provenance   
+        run: |
+          # exactly one tarball is expected in the artifact
+          files=("${RUNNER_TEMP}"/package/*.tgz)
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "expected exactly one .tgz in the package artifact, found: ${files[*]}" >&2
+            exit 1
+          fi
+          npm publish "${files[0]}" --access public --provenance
