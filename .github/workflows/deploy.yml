@@ -23,8 +23,8 @@ jobs:
         with:
           node-version: '24'
 
-      # Pack before any dependency code runs (`npm ci` below), so that code cannot
-      # change what gets published. The package has no build step and no lifecycle
+      # Pack and upload before any dependency code runs (`npm ci` below), so that code
+      # cannot change what gets published. The package has no build step and no lifecycle
       # scripts (only `test`), so `npm publish <tarball>` ships exactly what
       # `npm publish` of the directory shipped.
       - name: Pack
@@ -32,12 +32,6 @@ jobs:
         run: |
           TARBALL=$(npm pack | tail -n 1)
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Test with jest
-        run: npm test
 
       - name: Upload package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -48,6 +42,12 @@ jobs:
           if-no-files-found: error
           # allow re-running the build job within the same run
           overwrite: true
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test with jest
+        run: npm test
 
   # The only job with `id-token: write` (npm Trusted Publishing + provenance). It
   # installs and tests nothing; it publishes the tarball built above.
