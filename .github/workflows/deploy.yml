@@ -13,8 +13,6 @@ jobs:
   # cannot publish; it packs the package and hands the tarball to the publish job.
   install-and-test:
     runs-on: ubuntu-latest
-    outputs:
-      tarball: ${{ steps.pack.outputs.tarball }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -25,22 +23,24 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Test with jest
-        run: npm test
-
-      # the package has no lifecycle scripts (only `test`), so `npm publish <tarball>`
-      # ships exactly what `npm publish` of the directory shipped
+      # Pack before any dependency code runs (`npm ci` below), so that code cannot
+      # change what gets published. The package has no build step and no lifecycle
+      # scripts (only `test`), so `npm publish <tarball>` ships exactly what
+      # `npm publish` of the directory shipped.
       - name: Pack
         id: pack
         run: |
           TARBALL=$(npm pack | tail -n 1)
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
 
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test with jest
+        run: npm test
+
       - name: Upload package
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
           path: ${{ steps.pack.outputs.tarball }}
@@ -64,16 +64,30 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org/'
 
-      - name: Upgrade npm to latest (required for Trusted Publishing)
-        run: npm install -g npm@latest
+      # Trusted Publishing needs npm 11.5.1 or later. Node 24 ships npm 11, so no
+      # `npm install -g npm@latest` (it would run downloaded code in this job);
+      # fail clearly if the runner's npm is too old.
+      - name: Check npm supports Trusted Publishing
+        run: |
+          v=$(npm --version)
+          echo "npm ${v}"
+          if [ "$(printf '%s\n' 11.5.1 "${v}" | sort -V | head -n1)" != "11.5.1" ]; then
+            echo "npm ${v} is older than 11.5.1 (required for Trusted Publishing)" >&2
+            exit 1
+          fi
 
       - name: Download package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: ${{ runner.temp }}/package
 
       - name: Publish
-        env:
-          TARBALL: ${{ needs.install-and-test.outputs.tarball }}
-        run: npm publish "${RUNNER_TEMP}/package/${TARBALL}" --access public --provenance
+        run: |
+          # exactly one tarball is expected in the artifact
+          files=("${RUNNER_TEMP}"/package/*.tgz)
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "expected exactly one .tgz in the package artifact, found: ${files[*]}" >&2
+            exit 1
+          fi
+          npm publish "${files[0]}" --access public --provenance
